@@ -495,11 +495,22 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
         self._manifest.loc[is_duplicate & no_reason, 'reason'] = reason
         self.save_manifest()
 
+    def drop_review(self, reason: str = "review_dropped") -> int:
+        """
+        Marks every 'review' row 'drop', appending `reason` to its existing reason tags
+        (so the original review reason is kept). Returns the number of rows dropped.
+        """
+        review = self._manifest['action'] == 'review'
+        self._manifest.loc[review, 'action'] = 'drop'
+        self._manifest.loc[review, 'reason'] = append_reason(self._manifest.loc[review, 'reason'], reason)
+        self.save_manifest()
+        return int(review.sum())
+
     def update_group_ids(self, indices, assigned_group_ids):
         for index, group_id in zip(indices, assigned_group_ids):
             self._manifest.loc[index, 'group_id'] = group_id
         self.save_manifest()
-        
+
     def get_idx2idx(self):
         return {i: idx for i, idx in enumerate(self.df.index)}
     

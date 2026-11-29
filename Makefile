@@ -50,4 +50,9 @@ cls:
 	--make_perceptual_hashes --group_perceptual_hash --perceptual_hash phash --hamming_threshold=4 \
 	--make_general_embeddings --group_embeddings --embedding_model_name alexnet --embedding_threshold 0.97 --embedding_batch_size 128 \
 	--make_expert_embeddings --group_expert_embeddings --domain_expert_model_names facenet-vggface2 facenet-casia-webface \
-	--domain_expert_threshold 0.95 --domain_expert_batch_size 64
+	--domain_expert_threshold 0.95 --domain_expert_batch_size 64 \
+	--drop_review
+	
+cls_drop_review:
+	uv run main.py cls \
+	--datadir="emotion/Data" --resultdir="emotion/results_cls" --drop_review

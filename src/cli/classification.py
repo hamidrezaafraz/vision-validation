@@ -95,6 +95,7 @@ class ClassificationArgs:
         choices=list(GROUP_KEEP_STRATEGIES),
     )
     group_keep_seed: int = arg("Seed for --group_keep_strategy random, for a reproducible choice (default: unseeded)", "Validation", default=None)
+    drop_review: bool = arg("After all other steps, mark every row with action 'review' as 'drop' (its review reason is kept)", "Validation", default=False)
 
     make_hashes: bool = arg("Hash every image and store the hashes", "Exact hash duplicates", default=False)
     group_hash: bool = arg("Group images with identical file hashes (hashes them first if needed)", "Exact hash duplicates", default=False)
@@ -226,6 +227,10 @@ def classification_cli(args: argparse.Namespace):
         for model_name in cls_args.domain_expert_model_names:
             group_by_embeddings(dataset, model_name=model_name, threshold=cls_args.domain_expert_threshold,
                                 batch_size=cls_args.domain_expert_batch_size)
+
+    if cls_args.drop_review:
+        n_dropped = dataset.drop_review()
+        print(f"Dropped {n_dropped} images marked for review")
 
     print(f"Remaining images after validation: {len(dataset.df)}")
 
