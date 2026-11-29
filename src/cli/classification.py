@@ -93,9 +93,6 @@ def classification_cli(args: argparse.Namespace):
     """CLI for classification tasks."""
     cls_args = ClassificationArgs.from_namespace(args)
     
-    print(f"Validating dataset in \"{cls_args.datadir}\"")
-    print(f"Storing results in \"{cls_args.resultdir}\"")
-    
     dataset = ImageClassificationDataset(cls_args.datadir, cls_args.resultdir)
     
     if cls_args.restart:

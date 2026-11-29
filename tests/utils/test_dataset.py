@@ -31,7 +31,7 @@ class TestManifest:
 
     def test_reload_keeps_empty_strings(self, dataset, tmp_path):
         """Test that reloading a dataset keeps empty strings in the action and reason columns."""
-        reloaded = ImageClassificationDataset(dataset.root_dir, result_dir=str(tmp_path))
+        reloaded = ImageClassificationDataset(dataset.data_dir, result_dir=str(tmp_path))
         assert (reloaded._manifest["action"] == "").all()
         assert (reloaded._manifest["reason"] == "").all()
         assert list(reloaded._manifest["group_id"]) == list(dataset._manifest["group_id"])
@@ -107,7 +107,7 @@ class TestGrouping:
         col = embedding_group_column("alexnet", 0.95)
         dataset.group([[0, 1]], column=col)
         dataset.save_manifest()
-        reloaded = ImageClassificationDataset(dataset.root_dir, result_dir=str(tmp_path))
+        reloaded = ImageClassificationDataset(dataset.data_dir, result_dir=str(tmp_path))
         assert reloaded._manifest.loc[0, col] == reloaded._manifest.loc[1, col]
         assert reloaded.group_columns() == [col]
 
@@ -374,6 +374,27 @@ class TestHasPerceptualHash:
         assert not any_dataset.has_perceptual_hash("phash")
         any_dataset._manifest.loc[3, "action"] = "drop"
         assert any_dataset.has_perceptual_hash("phash")
+
+
+class TestHasHash:
+    def test_false_without_hash_column(self, any_dataset):
+        assert not any_dataset.has_hash()
+
+    def test_true_when_every_row_is_hashed(self, any_dataset):
+        any_dataset._manifest["hash"] = ["a", "b", "c", "d"]
+        assert any_dataset.has_hash()
+
+    def test_false_when_a_row_is_missing_its_hash(self, any_dataset):
+        any_dataset._manifest["hash"] = ["a", "b", "", "d"]
+        assert not any_dataset.has_hash()
+        any_dataset._manifest["hash"] = ["a", "b", None, "d"]
+        assert not any_dataset.has_hash()
+
+    def test_survives_a_reload(self, any_dataset):
+        any_dataset._manifest["hash"] = ["a", "b", "c", "d"]
+        any_dataset.save_manifest()
+        any_dataset.load_manifest()
+        assert any_dataset.has_hash()
 
 
 class TestRestart:

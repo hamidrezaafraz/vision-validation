@@ -147,6 +147,13 @@ class GroupColumnsMixin:
         when they have to be computed (see _load_cached_rows)."""
         return self._load_cached_rows(*self._perceptual_hash_paths(hash_name), indices, f"{hash_name} hashes")
 
+    def has_hash(self) -> bool:
+        """True when the manifest has a 'hash' column with a non-empty file hash on every row."""
+        if 'hash' not in self._manifest.columns:
+            return False
+        hashes = self._manifest['hash']
+        return bool(hashes.notna().all() and (hashes.astype(str) != '').all())
+
     def has_perceptual_hash(self, hash_name: str) -> bool:
         """True when the cache holds a hash for every row not dropped."""
         return self.load_perceptual_hashes(hash_name) is not None
@@ -188,10 +195,6 @@ class ImageDataset(GroupColumnsMixin, TorchDataset):
             self._audit_path = os.path.join(self.result_dir, "audits.json")
         
         self.load_manifest()
-        
-    def has_hash(self):
-        return 'hash' in self._manifest.columns and not self._manifest['hash'].isnull().all()
-    
 
     def __len__(self):
         return len(self.paths)
@@ -344,9 +347,10 @@ class ImageDataset(GroupColumnsMixin, TorchDataset):
                 self.save_manifest()
 
 class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
-    def __init__(self, root_dir, result_dir, transform=None):
-        self.root_dir = root_dir
+    def __init__(self, data_dir, result_dir, transform=None):
+        self.data_dir = data_dir
         self.result_dir = result_dir
+        self.transform = transform
         self._embeddings_dir = os.path.join(self.result_dir, "embeddings")
         if not os.path.exists(self._embeddings_dir):
             os.makedirs(self._embeddings_dir, exist_ok=True)
@@ -359,7 +363,7 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
             self._audit_path = os.path.join(self.result_dir, "audits.json")
         
         # self._manifest_path = "/Users/threewestrick/Documents/workspace/emotion_classification/emotion_back/emotion/results/manifest.csv"
-        self.dataset = datasets.ImageFolder(root_dir, transform=transform)
+        self.dataset = datasets.ImageFolder(data_dir, transform=transform)
         self.load_manifest()
         
 
@@ -370,6 +374,22 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
         image, label = self.dataset[idx]
         return image, label
     
+    def get_subset(self):
+        """Returns a Subset of the dataset containing only the rows that are not dropped."""
+        return Subset(self, self.df.index)
+    
+    def save_perceptual_pairs(self, pairs, hash_name, threshold):
+        if not os.path.exists(os.path.join(self.result_dir, "perceptual_pairs")):
+            os.makedirs(os.path.join(self.result_dir, "perceptual_pairs"), exist_ok=True)
+        pairs_path = os.path.join(self.result_dir, "perceptual_pairs", f"{hash_name}_thr_{threshold}.npy")
+        np.save(pairs_path, pairs)
+        
+    def load_perceptual_pairs(self, hash_name, threshold):
+        pairs_path = os.path.join(self.result_dir, "perceptual_pairs", f"{hash_name}_thr_{threshold}.npy")
+        if os.path.exists(pairs_path):
+            return np.load(pairs_path)
+        return None
+     
     def group(self, exact_groups: list[list[int]], column: str = 'group_id'):
         """
         Merges each list of row indices into one new group in `column`.
@@ -516,6 +536,7 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
                 self._manifest.insert(4, 'label_conflict', False)
                 self.update_label_conflict()
                 self.save_manifest()
+
 
 def append_reason(series: pd.Series, tag: str) -> pd.Series:
     """Appends a semicolon-delimited failure tag without duplicating existing tags."""
