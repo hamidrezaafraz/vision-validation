@@ -448,9 +448,14 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
         self.update_label_conflict()
 
     def update_label_conflict(self):
-        """True for rows whose split_group contains more than one distinct label."""
-        n_labels = self._manifest.groupby('split_group')['label'].transform('nunique')
-        self._manifest['label_conflict'] = n_labels > 1
+        """
+        True for not-dropped rows whose split_group has more than one distinct label among its
+        not-dropped rows (the same rule _mark_label_conflicts uses). Dropped rows are always False,
+        so a partner that was already dropped never causes a conflict.
+        """
+        not_dropped = self._manifest['action'] != 'drop'
+        n_labels = self._manifest[not_dropped].groupby('split_group')['label'].transform('nunique')
+        self._manifest['label_conflict'] = n_labels.reindex(self._manifest.index, fill_value=0) > 1
             
         
     def keep_one_from_group(self, reason: str, group_keep_strategy="random", seed=None):
@@ -533,10 +538,14 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
     @property
     def df(self):
         return self._manifest[self._manifest['action'] != 'drop'].copy()
-    
+
     def save_manifest(self):
+        # label_conflict depends on which rows are dropped, so refresh it on every save:
+        # any step that drops rows (integrity/photometric policies, duplicates, --drop_review) saves.
+        if 'label_conflict' in self._manifest.columns:
+            self.update_label_conflict()
         self._manifest.to_csv(self._manifest_path, index=False)
-    
+
     def restart(self):
         """Deletes the manifest and starts over."""
         self.delete_manifest()
