@@ -420,13 +420,29 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
         if new_group_ids:
             self._mark_label_conflicts(new_group_ids)
 
-    def _mark_label_conflicts(self, group_ids):
-        """Marks the not-dropped rows of every group in `group_ids` that has more than one label 'review'."""
-        in_groups = self._manifest['group_id'].isin(group_ids) & (self._manifest['action'] != 'drop')
-        n_labels = self._manifest[in_groups].groupby('group_id')['label'].transform('nunique')
+    def _mark_label_conflicts(self, group_ids, column='group_id', tag='label_conflict'):
+        """
+        Marks 'review' the not-dropped rows of every group (in `column`) listed in `group_ids`
+        that has more than one label among its not-dropped rows, appending `tag` to their reason.
+        """
+        in_groups = self._manifest[column].isin(group_ids) & (self._manifest['action'] != 'drop')
+        n_labels = self._manifest[in_groups].groupby(column)['label'].transform('nunique')
         conflicting = in_groups & (n_labels.reindex(self._manifest.index, fill_value=0) > 1)
         self._manifest.loc[conflicting, 'action'] = 'review'
-        self._manifest.loc[conflicting, 'reason'] = append_reason(self._manifest.loc[conflicting, 'reason'], 'label_conflict')
+        self._manifest.loc[conflicting, 'reason'] = append_reason(self._manifest.loc[conflicting, 'reason'], tag)
+
+    def mark_label_conflicts(self, column: str) -> int:
+        """
+        Marks 'review' the not-dropped rows of every group in `column` (e.g. a per-model
+        embedding column) whose not-dropped rows carry more than one label. The reason gets
+        the tag 'label_conflict_<column>'. Saves the manifest and returns the number of rows marked.
+        """
+        tag = f'label_conflict_{column}'
+        before = self._manifest['reason'].str.split(';').apply(lambda tags: tag in tags)
+        self._mark_label_conflicts(self._manifest[column].unique(), column=column, tag=tag)
+        self.save_manifest()
+        after = self._manifest['reason'].str.split(';').apply(lambda tags: tag in tags)
+        return int((after & ~before).sum())
 
     def _after_split_group_change(self):
         self.update_label_conflict()

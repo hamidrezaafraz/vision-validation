@@ -144,20 +144,25 @@ def cached_embeddings(dataset: ImageDataset | ImageClassificationDataset, model_
     return emb
 
 @audited("group_by_embeddings")
-def group_by_embeddings(dataset: ImageDataset | ImageClassificationDataset, model_name="alexnet", threshold=0.95, batch_size=128):
+def group_by_embeddings(dataset: ImageDataset | ImageClassificationDataset, model_name="alexnet", threshold=0.95, batch_size=128,
+                        review_label_conflicts=False):
     """
     Verify near embeddings in the dataset (rows not dropped). Merges the per-model
     'group_<model>_<threshold>' column (e.g. group_alexnet_0_95) and 'split_group';
-    group_id, action and reason are left untouched.
+    group_id is left untouched. action and reason are left untouched too, unless
+    `review_label_conflicts` is set.
 
     Parameters:
     - dataset: ImageClassificationDataset instance
     - model_name: str, name of the model to use for embedding
     - threshold: float, min cosine similarity (inclusive) for two embeddings to count as near
     - batch_size: int, batch size used when the embeddings have to be computed (no usable cache)
+    - review_label_conflicts: bool, mark 'review' the not-dropped rows of every per-model group
+      that carries more than one label (reason tag 'label_conflict_<group column>')
 
     Returns:
-    - dict for the audit log: pairs_found, groups_found, images_in_groups, group_column
+    - dict for the audit log: pairs_found, groups_found, images_in_groups, group_column,
+      label_conflicts_marked_review
     """
         
     # Row i of emb is row i of dataset.df, which is what get_idx2idx maps back to manifest indices.
@@ -179,9 +184,15 @@ def group_by_embeddings(dataset: ImageDataset | ImageClassificationDataset, mode
     else:
         groups = []
         print("No near embeddings found.")
+
+    marked = 0
+    if review_label_conflicts and len(groups) > 0:
+        marked = dataset.mark_label_conflicts(column=embedding_group_column(model_name, threshold))
+        print(f"Marked {marked} images 'review' for label conflicts in {model_name} embedding groups.")
     return {
         "pairs_found": len(pairs),
         "groups_found": len(groups),
         "images_in_groups": sum(len(g) for g in groups),
         "group_column": embedding_group_column(model_name, threshold),
+        "label_conflicts_marked_review": marked,
     }    

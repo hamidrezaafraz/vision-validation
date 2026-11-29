@@ -110,12 +110,14 @@ class ClassificationArgs:
     embedding_model_name: str = arg("Model used to compute the embeddings", "Semantic embeddings", default='alexnet')
     embedding_threshold: float = arg("Min cosine similarity for two embeddings to count as near duplicates", "Semantic embeddings", default=0.95)
     embedding_batch_size: int = arg("Batch size used when computing embeddings (--make_general_embeddings, and --group_embeddings when there is no usable cache)", "Semantic embeddings", default=128)
+    review_embedding_label_conflicts: bool = arg("With --group_embeddings, mark 'review' the images of every embedding group that carries more than one label (otherwise those groups only set label_conflict)", "Semantic embeddings", default=False)
 
     make_expert_embeddings: bool = arg("Compute domain expert embeddings for the images not dropped and save them, replacing any cached ones", "Domain expert", default=False)
     group_expert_embeddings: bool = arg("Group images whose domain expert embeddings have cosine similarity >= --domain_expert_threshold (embeds them first if needed)", "Domain expert", default=False)
     domain_expert_model_names: tuple = arg("Names of the domain expert models to apply one by one, e.g. --domain_expert_model_names facenet-vggface2 facenet-casia-webface", "Domain expert", default=('facenet-vggface2',), choices=['facenet-vggface2', 'facenet-casia-webface'])
     domain_expert_threshold: float = arg("Min cosine similarity for two domain expert embeddings to count as near duplicates", "Domain expert", default=0.95)
     domain_expert_batch_size: int = arg("Batch size used when computing domain expert embeddings (--make_expert_embeddings, and --group_expert_embeddings when there is no usable cache)", "Domain expert", default=128)
+    review_expert_label_conflicts: bool = arg("With --group_expert_embeddings, mark 'review' the images of every domain expert group that carries more than one label (otherwise those groups only set label_conflict)", "Domain expert", default=False)
 
     @classmethod
     def get_parser(cls) -> argparse.ArgumentParser:
@@ -210,7 +212,8 @@ def classification_cli(args: argparse.Namespace):
             print("Hashing images before grouping by embeddings...")
             make_hashes(dataset)
         group_by_embeddings(dataset, model_name=cls_args.embedding_model_name, threshold=cls_args.embedding_threshold,
-                            batch_size=cls_args.embedding_batch_size)
+                            batch_size=cls_args.embedding_batch_size,
+                            review_label_conflicts=cls_args.review_embedding_label_conflicts)
 
     if cls_args.make_expert_embeddings:
         if not dataset.has_hash():
@@ -226,7 +229,8 @@ def classification_cli(args: argparse.Namespace):
             make_hashes(dataset)
         for model_name in cls_args.domain_expert_model_names:
             group_by_embeddings(dataset, model_name=model_name, threshold=cls_args.domain_expert_threshold,
-                                batch_size=cls_args.domain_expert_batch_size)
+                                batch_size=cls_args.domain_expert_batch_size,
+                                review_label_conflicts=cls_args.review_expert_label_conflicts)
 
     if cls_args.drop_review:
         n_dropped = dataset.drop_review()
