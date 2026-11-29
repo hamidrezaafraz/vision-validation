@@ -363,7 +363,9 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
             self._audit_path = os.path.join(self.result_dir, "audits.json")
         
         # self._manifest_path = "/Users/threewestrick/Documents/workspace/emotion_classification/emotion_back/emotion/results/manifest.csv"
-        self.dataset = datasets.ImageFolder(data_dir, transform=transform)
+        # The transform is applied in __getitem__ from self.transform, so it can be swapped after loading
+        # (e.g. make_embeddings sets dataset.transform to the model's preprocessing).
+        self.dataset = datasets.ImageFolder(data_dir)
         self.load_manifest()
         
 
@@ -372,6 +374,8 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
 
     def __getitem__(self, idx):
         image, label = self.dataset[idx]
+        if self.transform:
+            image = self.transform(image)
         return image, label
     
     def get_subset(self):

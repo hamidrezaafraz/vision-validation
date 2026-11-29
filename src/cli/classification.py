@@ -4,7 +4,14 @@ from typing import ClassVar
 
 from src.integrity import MISMATCH_POLICIES, check_decode
 from src.photometric import check_photometric
-from src.cli.lib import group_by_hash, make_hashes
+from src.cli.lib import (
+    group_by_embeddings,
+    group_by_hash,
+    group_by_perceptual_hash,
+    make_and_save_embeddings,
+    make_hashes,
+    make_perceptual_hashes,
+)
 from src.utils.dataset import GROUP_KEEP_STRATEGIES, ImageClassificationDataset
 
 def arg(help: str, group: str, default=MISSING, choices=None):
@@ -29,6 +36,9 @@ class ClassificationArgs:
         "Integrity": "Image file integrity and photometric quality checks",
         "Validation": "Dataset validation steps",
         "Exact hash duplicates": "Exact hash duplicate detection",
+        "Near duplicates": "Near duplicate detection using perceptual hashes",
+        "Semantic embeddings": "Semantic embedding detection using pre-trained models",
+        "Domain expert": "Embedding detection using domain expert models (e.g., face recognition)",
     }
 
     datadir: str = arg("Root directory of the dataset", "Data")
@@ -88,6 +98,23 @@ class ClassificationArgs:
 
     make_hashes: bool = arg("Hash every image and store the hashes", "Exact hash duplicates", default=False)
     group_hash: bool = arg("Group images with identical file hashes (hashes them first if needed)", "Exact hash duplicates", default=False)
+
+    make_perceptual_hashes: bool = arg("Compute perceptual hashes for every image and store the hashes", "Near duplicates", default=False)
+    perceptual_hash: str = arg("Perceptual hash function to use ('phash', 'average_hash', 'dhash', 'whash')", "Near duplicates", default='phash', choices=['phash', 'average_hash', 'dhash', 'whash'])
+    group_perceptual_hash: bool = arg("Group images whose perceptual hashes are within --hamming_threshold bits (hashes them first if needed)", "Near duplicates", default=False)
+    hamming_threshold: int = arg("Max Hamming distance (inclusive) for two perceptual hashes to count as near duplicates", "Near duplicates", default=1)
+
+    make_general_embeddings: bool = arg("Compute general embeddings for the images not dropped and save them, replacing any cached ones", "Semantic embeddings", default=False)
+    group_embeddings: bool = arg("Group images whose embeddings have cosine similarity >= --embedding_threshold (embeds them first if needed)", "Semantic embeddings", default=False)
+    embedding_model_name: str = arg("Model used to compute the embeddings", "Semantic embeddings", default='alexnet')
+    embedding_threshold: float = arg("Min cosine similarity for two embeddings to count as near duplicates", "Semantic embeddings", default=0.95)
+    embedding_batch_size: int = arg("Batch size used when computing embeddings (--make_general_embeddings, and --group_embeddings when there is no usable cache)", "Semantic embeddings", default=128)
+
+    make_expert_embeddings: bool = arg("Compute domain expert embeddings for the images not dropped and save them, replacing any cached ones", "Domain expert", default=False)
+    group_expert_embeddings: bool = arg("Group images whose domain expert embeddings have cosine similarity >= --domain_expert_threshold (embeds them first if needed)", "Domain expert", default=False)
+    domain_expert_model_names: tuple = arg("Names of the domain expert models to apply one by one, e.g. --domain_expert_model_names facenet-vggface2 facenet-casia-webface", "Domain expert", default=('facenet-vggface2',), choices=['facenet-vggface2', 'facenet-casia-webface'])
+    domain_expert_threshold: float = arg("Min cosine similarity for two domain expert embeddings to count as near duplicates", "Domain expert", default=0.95)
+    domain_expert_batch_size: int = arg("Batch size used when computing domain expert embeddings (--make_expert_embeddings, and --group_expert_embeddings when there is no usable cache)", "Domain expert", default=128)
 
     @classmethod
     def get_parser(cls) -> argparse.ArgumentParser:
@@ -159,5 +186,47 @@ def classification_cli(args: argparse.Namespace):
         make_hashes(dataset)
     if cls_args.group_hash:
         group_by_hash(dataset, group_keep_strategy=cls_args.group_keep_strategy, seed=cls_args.group_keep_seed)
+    if cls_args.make_perceptual_hashes:
+        make_perceptual_hashes(dataset, hash_name=cls_args.perceptual_hash)
+    if cls_args.group_perceptual_hash:
+        group_by_perceptual_hash(
+            dataset,
+            hash_name=cls_args.perceptual_hash,
+            threshold=cls_args.hamming_threshold,
+            group_keep_strategy=cls_args.group_keep_strategy,
+            seed=cls_args.group_keep_seed,
+        )
+
+    if cls_args.make_general_embeddings:
+        if not dataset.has_hash():
+            print("Hashing images before computing embeddings...")
+            make_hashes(dataset)
+        # Always recomputes (for dataset.df.index); --group_embeddings then finds a cache that covers the rows.
+        make_and_save_embeddings(dataset, model_name=cls_args.embedding_model_name, batch_size=cls_args.embedding_batch_size)
+
+    if cls_args.group_embeddings:
+        if not dataset.has_hash():
+            print("Hashing images before grouping by embeddings...")
+            make_hashes(dataset)
+        group_by_embeddings(dataset, model_name=cls_args.embedding_model_name, threshold=cls_args.embedding_threshold,
+                            batch_size=cls_args.embedding_batch_size)
+
+    if cls_args.make_expert_embeddings:
+        if not dataset.has_hash():
+            print("Hashing images before computing domain expert embeddings...")
+            make_hashes(dataset)
+        # Always recomputes (for dataset.df.index), like --make_general_embeddings.
+        for model_name in cls_args.domain_expert_model_names:
+            make_and_save_embeddings(dataset, model_name=model_name, batch_size=cls_args.domain_expert_batch_size)
+
+    if cls_args.group_expert_embeddings:
+        if not dataset.has_hash():
+            print("Hashing images before grouping by domain expert embeddings...")
+            make_hashes(dataset)
+        for model_name in cls_args.domain_expert_model_names:
+            group_by_embeddings(dataset, model_name=model_name, threshold=cls_args.domain_expert_threshold,
+                                batch_size=cls_args.domain_expert_batch_size)
+
+    print(f"Remaining images after validation: {len(dataset.df)}")
 
     return dataset
