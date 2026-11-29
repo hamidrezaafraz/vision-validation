@@ -2,9 +2,10 @@ import argparse
 from dataclasses import MISSING, dataclass, field, fields
 from typing import ClassVar
 
-from src.utils.dataset import ImageClassificationDataset
-from src.exact_duplicates import verify_exact_duplicates, verify_strict_duplicates
-from src.near_duplicates import verify_near_duplicates, verify_near_embeddings
+from src.integrity import MISMATCH_POLICIES, check_decode
+from src.photometric import check_photometric
+from src.cli.lib import group_by_hash, make_hashes
+from src.utils.dataset import GROUP_KEEP_STRATEGIES, ImageClassificationDataset
 
 def arg(help: str, group: str, default=MISSING, choices=None):
     """Declares a dataclass field as a CLI flag. Fields without a default become required flags."""
@@ -25,37 +26,68 @@ class ClassificationArgs:
     """
     GROUPS: ClassVar[dict[str, str]] = {
         "Data": "Dataset-related options",
+        "Integrity": "Image file integrity and photometric quality checks",
         "Validation": "Dataset validation steps",
         "Exact hash duplicates": "Exact hash duplicate detection",
-        "Exact byte-level duplicates": "Exact byte-level duplicate detection",
-        "Near duplicates": "Near duplicate detection using perceptual hashes",
-        "Semantic embeddings": "Semantic embedding detection using pre-trained models",
-        "Domain expert": "Embedding detection using domain expert models (e.g., face recognition)",
     }
 
     datadir: str = arg("Root directory of the dataset", "Data")
     resultdir: str = arg("Root directory of the results", "Data")
-    
-    keep_first_in_group: bool = arg("Keep the first image of each group and mark the rest as drop", "Validation", default=False)
-    ignore_label_conflict: bool = arg("Ignore label conflicts when keeping the first image in a group", "Validation", default=False)
+    num_workers: int = arg("Worker threads for parallel image I/O checks", "Data", default=8)
+
+    check_decode: bool = arg("Decode full pixel buffers, check EXIF orientation, validate color modes and bit-depths, and check width, height and aspect ratio", "Integrity", default=False)
+    expected_modes: tuple = arg(
+        "Allowed Pillow image modes (e.g., RGB L RGBA)",
+        "Integrity",
+        default=("RGB",),
+        choices=["RGB", "L", "RGBA", "CMYK", "P", "LA", "1", "I;16", "I", "F"],
+    )
+    expected_dtypes: tuple = arg(
+        "Allowed NumPy pixel dtypes (e.g., uint8 uint16)",
+        "Integrity",
+        default=("uint8",),
+        choices=["uint8", "uint16", "int32", "float32", "bool"],
+    )
+    format_mismatch_policy: str = arg(
+        "Action when color mode or bit-depth mismatches ('review' or 'drop')",
+        "Integrity",
+        default="review",
+        choices=list(MISMATCH_POLICIES),
+    )
+    min_width: int = arg("Minimum allowed image width in pixels", "Integrity", default=32)
+    min_height: int = arg("Minimum allowed image height in pixels", "Integrity", default=32)
+    max_width: int = arg("Maximum allowed image width in pixels", "Integrity", default=8192)
+    max_height: int = arg("Maximum allowed image height in pixels", "Integrity", default=8192)
+    max_aspect_ratio: float = arg("Maximum allowed symmetric aspect ratio max(w/h, h/w)", "Integrity", default=5.0)
+    dimension_violation_policy: str = arg(
+        "Action when resolution or aspect ratio exceeds bounds ('review' or 'drop')",
+        "Integrity",
+        default="review",
+        choices=list(MISMATCH_POLICIES),
+    )
+
+    check_photometric: bool = arg("Check for blank frames, extreme exposure, and blur", "Integrity", default=False)
+    min_pixel_std: float = arg("Minimum normalized pixel std in [0, 1] before flagging blank/solid frames", "Integrity", default=0.02)
+    max_clip_ratio: float = arg("Maximum fraction of near-black or near-white pixels before flagging exposure", "Integrity", default=0.90)
+    min_blur_score: float = arg("Minimum Laplacian variance on luminance shrunk to <=256px before flagging blur", "Integrity", default=40.0)
+    photometric_violation_policy: str = arg(
+        "Action when photometric quality fails ('review' or 'drop')",
+        "Integrity",
+        default="review",
+        choices=list(MISMATCH_POLICIES),
+    )
+
     restart: bool = arg("Restart the validation process from scratch, ignoring any previous results", "Validation", default=False)
-    
-    verify_exact_duplicates: bool = arg("Group images with identical file hashes", "Exact hash duplicates", default=False)
-    verify_strict_duplicates: bool = arg("Byte-compare grouped images and split groups that are not identical", "Exact byte-level duplicates", default=False)
-    
-    verify_near_duplicates: bool = arg("Group images with perceptual hashes within a Hamming distance threshold", "Near duplicates", default=False)
-    perceptual_hash: str = arg("Perceptual hash function to use ('phash', 'average_hash', 'dhash', 'whash')", "Near duplicates", default='phash', choices=['phash', 'average_hash', 'dhash', 'whash'])
-    hamming_threshold: int = arg("Max Hamming distance (inclusive) for two perceptual hashes to count as near duplicates", "Near duplicates", default=1)
-    
-    verify_near_embeddings: bool = arg("Group images with embeddings within a cosine similarity threshold", "Semantic embeddings", default=False)
-    embedding_model_name: str = arg("Name of the model to use for embedding generation", "Semantic embeddings", default='alexnet', choices=['alexnet', 'resnet50'])
-    embedding_threshold: float = arg("Cosine similarity threshold for embedding comparison", "Semantic embeddings", default=0.95)
-    embedding_batch_size: int = arg("Batch size for embedding generation", "Semantic embeddings", default=128)
-    
-    domain_expert_embedding: bool = arg("Use a domain expert embedding model (e.g., face recognition) for embedding comparison", "Domain expert", default=False)
-    domain_expert_model_names: tuple = arg("Names of the domain expert models to apply one by one, e.g. --domain_expert_model_names facenet-vggface2 facenet-casia-webface", "Domain expert", default=('facenet-vggface2',), choices=['facenet-vggface2', 'facenet-casia-webface'])
-    domain_expert_threshold: float = arg("Cosine similarity threshold for domain expert embedding comparison", "Domain expert", default=0.95)
-    domain_expert_batch_size: int = arg("Batch size for domain expert embedding generation", "Domain expert", default=128)
+    group_keep_strategy: str = arg(
+        "How the one image kept from each duplicate group is picked; the others are flagged 'drop'",
+        "Validation",
+        default="random",
+        choices=list(GROUP_KEEP_STRATEGIES),
+    )
+    group_keep_seed: int = arg("Seed for --group_keep_strategy random, for a reproducible choice (default: unseeded)", "Validation", default=None)
+
+    make_hashes: bool = arg("Hash every image and store the hashes", "Exact hash duplicates", default=False)
+    group_hash: bool = arg("Group images with identical file hashes (hashes them first if needed)", "Exact hash duplicates", default=False)
 
     @classmethod
     def get_parser(cls) -> argparse.ArgumentParser:
@@ -90,26 +122,42 @@ class ClassificationArgs:
 
 
 def classification_cli(args: argparse.Namespace):
-    """CLI for classification tasks."""
+    """CLI for classification tasks: loads the dataset, which creates or reuses resultdir/manifest.csv."""
     cls_args = ClassificationArgs.from_namespace(args)
     
-    dataset = ImageClassificationDataset(cls_args.datadir, cls_args.resultdir)
+    print(f"Validating dataset in \"{cls_args.datadir}\"")
+    print(f"Storing results in \"{cls_args.resultdir}\"\n")
     
+    dataset = ImageClassificationDataset(cls_args.datadir, cls_args.resultdir)
+
     if cls_args.restart:
         dataset.restart()
-    if cls_args.verify_exact_duplicates:
-        verify_exact_duplicates(dataset)
-        if cls_args.keep_first_in_group: dataset.keep_first_in_group("exact hash duplicates", ignore_label_conflict=cls_args.ignore_label_conflict)
-    if cls_args.verify_strict_duplicates:
-        verify_strict_duplicates(dataset)
-        if cls_args.keep_first_in_group: dataset.keep_first_in_group("exact byte-level duplicates", ignore_label_conflict=cls_args.ignore_label_conflict)
-    if cls_args.verify_near_duplicates:
-        verify_near_duplicates(dataset, hash_name=cls_args.perceptual_hash, threshold=cls_args.hamming_threshold)
-        if cls_args.keep_first_in_group: dataset.keep_first_in_group("near duplicates", ignore_label_conflict=cls_args.ignore_label_conflict)
-    if cls_args.verify_near_embeddings:
-        verify_near_embeddings(dataset, model_name=cls_args.embedding_model_name, threshold=cls_args.embedding_threshold, batch_size=cls_args.embedding_batch_size, ignore_label_conflict=cls_args.ignore_label_conflict)
-    if cls_args.domain_expert_embedding:
-        for model_name in cls_args.domain_expert_model_names:
-            print(f"Applying domain expert model \"{model_name}\"")
-            verify_near_embeddings(dataset, model_name=model_name, threshold=cls_args.domain_expert_threshold, batch_size=cls_args.domain_expert_batch_size, ignore_label_conflict=cls_args.ignore_label_conflict)
+    if cls_args.check_decode:
+        check_decode(
+            dataset,
+            num_workers=cls_args.num_workers,
+            expected_modes=cls_args.expected_modes,
+            expected_dtypes=cls_args.expected_dtypes,
+            on_mismatch=cls_args.format_mismatch_policy,
+            min_width=cls_args.min_width,
+            min_height=cls_args.min_height,
+            max_width=cls_args.max_width,
+            max_height=cls_args.max_height,
+            max_aspect_ratio=cls_args.max_aspect_ratio,
+            on_dimension_violation=cls_args.dimension_violation_policy,
+        )
+    if cls_args.check_photometric:
+        check_photometric(
+            dataset,
+            min_std=cls_args.min_pixel_std,
+            max_clip_ratio=cls_args.max_clip_ratio,
+            min_blur_score=cls_args.min_blur_score,
+            on_violation=cls_args.photometric_violation_policy,
+            num_workers=cls_args.num_workers,
+        )
+    if cls_args.make_hashes:
+        make_hashes(dataset)
+    if cls_args.group_hash:
+        group_by_hash(dataset, group_keep_strategy=cls_args.group_keep_strategy, seed=cls_args.group_keep_seed)
 
+    return dataset

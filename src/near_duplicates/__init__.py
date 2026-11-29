@@ -7,7 +7,7 @@ from torch.utils.data import Subset
 
 
 
-def verify_near_embeddings(dataset: ImageClassificationDataset, model_name="alexnet", threshold=0.95, batch_size=128, ignore_label_conflict=False):
+def verify_near_embeddings(dataset: ImageClassificationDataset, model_name="alexnet", threshold=0.95, batch_size=128):
     """
     Verify near embeddings in the dataset (rows not dropped). Merges the per-model
     'group_<model>_<threshold>' column (e.g. group_alexnet_0_95) and 'split_group';
@@ -16,7 +16,6 @@ def verify_near_embeddings(dataset: ImageClassificationDataset, model_name="alex
     Parameters:
     - dataset: ImageClassificationDataset instance
     - threshold: float, similarity threshold for considering embeddings as near
-    - ignore_label_conflict: bool, whether to ignore label conflicts when grouping
     - batch_size: int, size of the batches to process
 
     Returns:

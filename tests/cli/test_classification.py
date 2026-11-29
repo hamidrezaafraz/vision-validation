@@ -1,4 +1,5 @@
 import argparse
+import os
 
 import pytest
 
@@ -11,25 +12,51 @@ def parse(argv):
 
 
 class TestGetParser:
-    def test_bool_fields_default_to_false(self):
+    def test_parses_data_flags(self):
         args = parse(["--datadir", "data", "--resultdir", "results"])
-        assert args.keep_first_in_group is False
-        assert args.verify_exact_duplicates is False
-        assert args.verify_strict_duplicates is False
-
-    def test_bool_fields_are_store_true(self):
-        args = parse(["--datadir", "data", "--resultdir", "results", "--verify_exact_duplicates", "--keep_first_in_group"])
-        assert args.verify_exact_duplicates is True
-        assert args.keep_first_in_group is True
+        assert args.datadir == "data"
+        assert args.resultdir == "results"
 
     def test_field_without_default_is_required(self):
         with pytest.raises(SystemExit):
             parse([])
+        with pytest.raises(SystemExit):
+            parse(["--datadir", "data"])
+
 
 class TestFromNamespace:
     def test_ignores_extra_attributes(self):
-        args = parse(["--datadir", "data", "--resultdir", "results", "--verify_strict_duplicates"])
+        args = parse(["--datadir", "data", "--resultdir", "results"])
         args.command = "cls"
-        cls_args = ClassificationArgs.from_namespace(args)
-        assert cls_args == ClassificationArgs(datadir="data", resultdir="results", verify_strict_duplicates=True)
+        assert ClassificationArgs.from_namespace(args) == ClassificationArgs(datadir="data", resultdir="results")
 
+
+class TestClassificationCli:
+    def test_creates_manifest_in_resultdir(self, make_image_folder, tmp_path):
+        root = make_image_folder({"Happy": [(255, 0, 0)], "Sad": [(0, 0, 255)]})
+        resultdir = tmp_path / "results"
+        dataset = classification_cli(parse(["--datadir", root, "--resultdir", str(resultdir)]))
+        assert os.path.exists(resultdir / "manifest.csv")
+        assert len(dataset) == 2
+
+    def test_restart_clears_previous_results(self, make_image_folder, tmp_path):
+        root = make_image_folder({"Happy": [(255, 0, 0), (255, 0, 0)]})
+        argv = ["--datadir", root, "--resultdir", str(tmp_path / "results")]
+        dataset = classification_cli(parse(argv))
+        dataset.group([[0, 1]])
+        dataset.keep_first_in_group("exact_duplicate")
+        assert (dataset._manifest["action"] == "drop").any()
+
+        dataset = classification_cli(parse(argv + ["--restart"]))
+        assert (dataset._manifest["action"] == "").all()
+        assert dataset._manifest["group_id"].is_unique
+
+    def test_without_restart_keeps_previous_results(self, make_image_folder, tmp_path):
+        root = make_image_folder({"Happy": [(255, 0, 0), (255, 0, 0)]})
+        argv = ["--datadir", root, "--resultdir", str(tmp_path / "results")]
+        dataset = classification_cli(parse(argv))
+        dataset.group([[0, 1]])
+        dataset.keep_first_in_group("exact_duplicate")
+
+        dataset = classification_cli(parse(argv))
+        assert list(dataset._manifest["action"]) == ["keep", "drop"]

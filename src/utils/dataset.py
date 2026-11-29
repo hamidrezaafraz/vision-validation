@@ -397,16 +397,32 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
         'group_id' is the duplicate group (drives keep/drop). Merges there are mirrored
         into 'split_group', so split_group is always at least as coarse as group_id.
         'split_group' is only used for group-aware splitting and never drives keep/drop.
+
+        When grouping 'group_id', a new group whose rows that are not dropped carry more than
+        one label is a label conflict: those rows are marked 'review' with the tag 'label_conflict'.
         """
         columns = ['group_id', 'split_group'] if column == 'group_id' else [column]
         self._ensure_group_column(column)
+        new_group_ids = set()
         for group in exact_groups:
             for col in columns:
                 new_group_id = str(uuid.uuid4())
                 target_group_ids = self._manifest.loc[group, col].unique()
                 mask = self._manifest[col].isin(target_group_ids)
                 self._manifest.loc[mask, col] = new_group_id
+                if col == 'group_id':
+                    new_group_ids.add(new_group_id)
         self.update_label_conflict()
+        if new_group_ids:
+            self._mark_label_conflicts(new_group_ids)
+
+    def _mark_label_conflicts(self, group_ids):
+        """Marks the not-dropped rows of every group in `group_ids` that has more than one label 'review'."""
+        in_groups = self._manifest['group_id'].isin(group_ids) & (self._manifest['action'] != 'drop')
+        n_labels = self._manifest[in_groups].groupby('group_id')['label'].transform('nunique')
+        conflicting = in_groups & (n_labels.reindex(self._manifest.index, fill_value=0) > 1)
+        self._manifest.loc[conflicting, 'action'] = 'review'
+        self._manifest.loc[conflicting, 'reason'] = append_reason(self._manifest.loc[conflicting, 'reason'], 'label_conflict')
 
     def _after_split_group_change(self):
         self.update_label_conflict()
@@ -417,38 +433,30 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
         self._manifest['label_conflict'] = n_labels > 1
             
         
-    def keep_one_from_group(self, reason: str, group_keep_strategy="random", ignore_label_conflict=False, seed=None):
+    def keep_one_from_group(self, reason: str, group_keep_strategy="random", seed=None):
         """
-        Within each group_id, marks one eligible row 'keep' and the other eligible rows 'drop'.
-        Eligible rows are not dropped and, unless ignore_label_conflict, have no label conflict.
-        `group_keep_strategy` picks the survivor (see GROUP_KEEP_STRATEGIES); pass `seed` for
-        a reproducible choice. Reasons are appended, so earlier tags are never lost.
+        Within each group_id, marks one eligible row 'keep' and the other eligible rows 'drop',
+        appending `reason` to their existing reason tags (earlier tags are never lost).
+
+        Eligible rows are those not already 'drop' or 'review'. `group_keep_strategy` picks
+        which row survives (see GROUP_KEEP_STRATEGIES). Pass `seed` for a reproducible choice.
+        Label conflicts are already marked 'review' by group(), so they are skipped here.
         """
-        eligible = (self._manifest['action'] != 'drop')
-        if not ignore_label_conflict:
-            eligible = eligible & ~self._manifest['label_conflict']
+        eligible = (self._manifest['action'] != 'drop') & (self._manifest['action'] != 'review')
         chosen = self._select_one_per_group(eligible, group_keep_strategy, seed)
         drop = eligible & ~self._manifest.index.isin(chosen)
 
         self._manifest.loc[eligible & ~drop, 'action'] = 'keep'
         self._manifest.loc[drop, 'action'] = 'drop'
-        self._manifest.loc[drop, 'reason'] = append_reason(self._manifest.loc[drop, 'reason'], reason)
-
-        if not ignore_label_conflict:
-            conflicting = self._manifest['label_conflict'] & (self._manifest['action'] != 'drop')
-            self._manifest.loc[conflicting, 'action'] = 'drop'
-            self._manifest.loc[conflicting, 'reason'] = append_reason(self._manifest.loc[conflicting, 'reason'], 'label_conflict')
-
+        self._manifest.loc[drop, 'reason'] = append_reason(self._manifest.loc[drop, "reason"], reason)
         self.save_manifest()
 
-    def keep_first_in_group(self, reason: str, column='group_id', ignore_label_conflict=False):
+    def keep_first_in_group(self, reason: str, column='group_id'):
         """
         Looks for images sharing a UUID group_id. Sets the first one to 'keep' 
         and the rest to 'drop' with the provided reason.
         """
-        eligable = (self._manifest['action'] != 'drop')
-        if not ignore_label_conflict:
-            eligable = eligable & ~self._manifest['label_conflict']
+        eligable = (self._manifest['action'] != 'drop') & ~self._manifest['label_conflict']
         is_duplicate = self._manifest.duplicated(subset=[column], keep='first')
         
         
@@ -456,10 +464,9 @@ class ImageClassificationDataset(GroupColumnsMixin, TorchDataset):
         self._manifest.loc[is_duplicate & eligable, 'action'] = 'drop'
         self._manifest.loc[is_duplicate & eligable, 'reason'] = reason
         
-        if not ignore_label_conflict:
-            conflicting = self._manifest['label_conflict'] & (self._manifest['action'] != 'drop')
-            self._manifest.loc[conflicting, 'action'] = 'drop'
-            self._manifest.loc[conflicting, 'reason'] = 'Conflicting labels in group'
+        conflicting = self._manifest['label_conflict'] & (self._manifest['action'] != 'drop')
+        self._manifest.loc[conflicting, 'action'] = 'drop'
+        self._manifest.loc[conflicting, 'reason'] = 'Conflicting labels in group'
         
         self.save_manifest()
         
