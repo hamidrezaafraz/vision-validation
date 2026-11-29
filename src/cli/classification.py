@@ -13,6 +13,7 @@ from src.cli.lib import (
     make_perceptual_hashes,
 )
 from src.utils.dataset import GROUP_KEEP_STRATEGIES, ImageClassificationDataset
+from src.utils.split import split_dataset
 
 def arg(help: str, group: str, default=MISSING, choices=None):
     """Declares a dataclass field as a CLI flag. Fields without a default become required flags."""
@@ -39,6 +40,7 @@ class ClassificationArgs:
         "Near duplicates": "Near duplicate detection using perceptual hashes",
         "Semantic embeddings": "Semantic embedding detection using pre-trained models",
         "Domain expert": "Embedding detection using domain expert models (e.g., face recognition)",
+        "Split": "Group-aware, stratified train/val/test split",
     }
 
     datadir: str = arg("Root directory of the dataset", "Data")
@@ -118,6 +120,11 @@ class ClassificationArgs:
     domain_expert_threshold: float = arg("Min cosine similarity for two domain expert embeddings to count as near duplicates", "Domain expert", default=0.95)
     domain_expert_batch_size: int = arg("Batch size used when computing domain expert embeddings (--make_expert_embeddings, and --group_expert_embeddings when there is no usable cache)", "Domain expert", default=128)
     review_expert_label_conflicts: bool = arg("With --group_expert_embeddings, mark 'review' the images of every domain expert group that carries more than one label (otherwise those groups only set label_conflict)", "Domain expert", default=False)
+
+    split: bool = arg("As the last step, split the images marked neither 'drop' nor 'review' into train/val/test, keeping each split_group in one set and the class mix equal; stored in the manifest's 'split' column (replaces an earlier split)", "Split", default=False)
+    val_size: int = arg("Number of images in the val set", "Split", default=5000)
+    test_size: int = arg("Number of images in the test set", "Split", default=5000)
+    split_seed: int = arg("Seed for the split (test uses it, val uses it + 1)", "Split", default=0)
 
     @classmethod
     def get_parser(cls) -> argparse.ArgumentParser:
@@ -237,5 +244,10 @@ def classification_cli(args: argparse.Namespace):
         print(f"Dropped {n_dropped} images marked for review")
 
     print(f"Remaining images after validation: {len(dataset.df)}")
+
+    if cls_args.split:
+        sizes = split_dataset(dataset, val_size=cls_args.val_size, test_size=cls_args.test_size, seed=cls_args.split_seed)
+        print(f"Split: {sizes['train']} train, {sizes['val']} val, {sizes['test']} test "
+              f"({sizes['review_excluded']} 'review' images excluded)")
 
     return dataset
